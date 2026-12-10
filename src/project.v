@@ -1,27 +1,55 @@
 /*
- * Copyright (c) 2024 Your Name
+ * Tiny Tapeout wrapper for the AES-128 encryption core.
  * SPDX-License-Identifier: Apache-2.0
  */
 
 `default_nettype none
 
-module tt_um_example (
-    input  wire [7:0] ui_in,    // Dedicated inputs
-    output wire [7:0] uo_out,   // Dedicated outputs
-    input  wire [7:0] uio_in,   // IOs: Input path
-    output wire [7:0] uio_out,  // IOs: Output path
-    output wire [7:0] uio_oe,   // IOs: Enable path (active high: 0=input, 1=output)
-    input  wire       ena,      // always 1 when the design is powered, so you can ignore it
-    input  wire       clk,      // clock
-    input  wire       rst_n     // reset_n - low to reset
+module tt_um_mayankish_aes128 (
+    input  wire [7:0] ui_in,    // data byte
+    output wire [7:0] uo_out,   // ciphertext byte
+    input  wire [7:0] uio_in,   // [0] WR, [1] KEY_SEL, [2] START, [3] RD_NEXT
+    output wire [7:0] uio_out,  // [4] BUSY, [5] DONE
+    output wire [7:0] uio_oe,
+    input  wire       ena,
+    input  wire       clk,
+    input  wire       rst_n
 );
 
-  // All output pins must be assigned. If not used, assign to 0.
-  assign uo_out  = ui_in + uio_in;  // Example: ou_out is the sum of ui_in and uio_in
-  assign uio_out = 0;
-  assign uio_oe  = 0;
+  // 2-flop synchronisers plus rising-edge detect for the strobes {RD, START, WR}
+  reg [2:0] sync0, sync1, prev;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      sync0 <= 3'b0;
+      sync1 <= 3'b0;
+      prev  <= 3'b0;
+    end else begin
+      sync0 <= {uio_in[3], uio_in[2], uio_in[0]};
+      sync1 <= sync0;
+      prev  <= sync1;
+    end
+  end
+  wire [2:0] pulse = sync1 & ~prev;
 
-  // List all unused inputs to prevent warnings
-  wire _unused = &{ena, clk, rst_n, 1'b0};
+  wire busy, done;
+
+  // ui_in and KEY_SEL must stay stable while WR is high (at least 3 clocks)
+  aes_core u_core (
+      .clk      (clk),
+      .rst_n    (rst_n),
+      .load_data(pulse[0] & ~uio_in[1]),
+      .load_key (pulse[0] &  uio_in[1]),
+      .start    (pulse[1]),
+      .read_next(pulse[2]),
+      .din      (ui_in),
+      .dout     (uo_out),
+      .busy     (busy),
+      .done     (done)
+  );
+
+  assign uio_out = {2'b00, done, busy, 4'b0000};
+  assign uio_oe  = 8'b0011_0000;
+
+  wire _unused = &{ena, uio_in[7:4], 1'b0};
 
 endmodule
